@@ -1,0 +1,118 @@
+name: Deploy to Hostinger
+
+# Twice a day this builds magnus-ui.pawan.dev as static files and copies them to its
+# website on Hostinger with rsync over SSH, but only when main has commits
+# that are not live yet. The commit that is live is kept on the server in
+# domains/magnus-ui.pawan.dev/.deployed-sha, outside public_html.
+#
+# Run it from the Actions tab to deploy now; tick "force" to deploy even
+# when nothing changed. It needs the repository secret HOSTINGER_SSH_PASSWORD
+# (the SSH password of the Hostinger account, hPanel > Advanced > SSH Access)
+# and does nothing until that is set.
+on:
+  schedule:
+    # 03:30 and 15:30 UTC (09:00 and 21:00 IST).
+    - cron: '30 3,15 * * *'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Deploy even when this commit is already live
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# One deploy at a time; never cancel one that is already running.
+concurrency:
+  group: deploy-hostinger
+  cancel-in-progress: false
+
+env:
+  DOMAIN: magnus-ui.pawan.dev
+  SSH_HOST: 82.180.143.245
+  SSH_PORT: 65002
+  SSH_USER: u384157275
+  SITE_DIR: domains/magnus-ui.pawan.dev
+
+jobs:
+  check:
+    name: Check for changes
+    runs-on: ubuntu-latest
+    outputs:
+      deploy: ${{ steps.check.outputs.deploy }}
+    steps:
+      - id: check
+        env:
+          SSHPASS: ${{ secrets.HOSTINGER_SSH_PASSWORD }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          if [ -z "$SSHPASS" ]; then
+            echo "::warning::The HOSTINGER_SSH_PASSWORD secret is not set, so nothing is deployed."
+            exit 0
+          fi
+          sudo apt-get install -y -qq sshpass > /dev/null
+          live=$(sshpass -e ssh -p "$SSH_PORT" -o StrictHostKeyChecking=accept-new \
+            "$SSH_USER@$SSH_HOST" "cat $SITE_DIR/.deployed-sha 2>/dev/null" || true)
+          echo "Live: ${live:-unknown}. This run: $GITHUB_SHA."
+          if [ "$FORCE" = "true" ] || [ "$live" != "$GITHUB_SHA" ]; then
+            echo "deploy=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No changes since the last deploy."
+          fi
+
+  deploy:
+    name: Deploy
+    needs: check
+    if: needs.check.outputs.deploy == 'true'
+    runs-on: ubuntu-latest
+    environment:
+      name: hostinger
+      url: https://magnus-ui.pawan.dev
+    steps:
+      - uses: actions/checkout@v4
+
+      # The docs site has its own package.json and lockfile in docs/.
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: docs/package.json
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: docs/pnpm-lock.yaml
+
+      - run: pnpm install --frozen-lockfile
+        working-directory: docs
+
+      # Writes docs/out, .htaccess included (docs/public/.htaccess). The
+      # Algolia variables are optional: without them search is off and the
+      # index is not updated.
+      - run: pnpm build
+        working-directory: docs
+        env:
+          NEXT_TELEMETRY_DISABLED: "1"
+          NEXT_PUBLIC_ALGOLIA_APP_ID: ${{ vars.ALGOLIA_APP_ID || '1Q4SUO0GGL' }}
+          NEXT_PUBLIC_ALGOLIA_SEARCH_API_KEY: ${{ vars.ALGOLIA_SEARCH_API_KEY }}
+          ALGOLIA_APP_ID: ${{ vars.ALGOLIA_APP_ID || '1Q4SUO0GGL' }}
+          ALGOLIA_ADMIN_API_KEY: ${{ secrets.ALGOLIA_ADMIN_API_KEY }}
+          NEXT_PUBLIC_GA_TRACKING_ID: ${{ vars.GA_TRACKING_ID }}
+
+      # Old hashed assets are deleted last, so a visitor mid-load still gets
+      # them. .well-known holds Hostinger's SSL validation files.
+      - name: Upload
+        env:
+          SSHPASS: ${{ secrets.HOSTINGER_SSH_PASSWORD }}
+        run: |
+          sudo apt-get install -y -qq sshpass > /dev/null
+          SSH="sshpass -e ssh -p $SSH_PORT -o StrictHostKeyChecking=accept-new"
+          rsync -rlz --checksum --delete-after --exclude=.well-known/ --stats \
+            -e "$SSH" docs/out/ "$SSH_USER@$SSH_HOST:$SITE_DIR/public_html/"
+          echo "$GITHUB_SHA" | $SSH "$SSH_USER@$SSH_HOST" "cat > $SITE_DIR/.deployed-sha"
+
+      - name: Check the live site
+        run: |
+          status=$(curl -s -o /dev/null -w '%{http_code}' "https://$DOMAIN/docs/")
+          echo "https://$DOMAIN/docs/ answered $status"
+          test "$status" = 200
