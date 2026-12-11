@@ -17,6 +17,8 @@ function readLibraryVersion() {
 
 /** @type {import('next').NextConfig} */
 const nextConfig = {
+  output: 'export',
+  images: { unoptimized: true },
   allowedDevOrigins: ['*.sandbox.kite.ai'],
   // Gatsby emitted every page with a trailing slash (/docs/button/). Keep that.
   trailingSlash: true,
@@ -28,12 +30,6 @@ const nextConfig = {
   },
   env: {
     NEXT_PUBLIC_MAGNUS_VERSION: readLibraryVersion(),
-  },
-  async redirects() {
-    return [
-      // The blog breadcrumb used to link to /blogs, which never had a page.
-      { source: '/blogs', destination: '/blog/', permanent: true },
-    ];
   },
 };
 
