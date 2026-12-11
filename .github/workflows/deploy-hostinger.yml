@@ -11,8 +11,10 @@ name: Deploy to Hostinger
 # and does nothing until that is set.
 on:
   schedule:
-    # 03:30 and 15:30 UTC (09:00 and 21:00 IST).
-    - cron: '30 3,15 * * *'
+    # 03:45 and 15:45 UTC (09:15 and 21:15 IST).
+    # The sites on this Hostinger account are staggered, because
+    # simultaneous SSH logins time out.
+    - cron: '45 3,15 * * *'
   workflow_dispatch:
     inputs:
       force:
@@ -106,9 +108,18 @@ jobs:
           SSHPASS: ${{ secrets.HOSTINGER_SSH_PASSWORD }}
         run: |
           sudo apt-get install -y -qq sshpass > /dev/null
-          SSH="sshpass -e ssh -p $SSH_PORT -o StrictHostKeyChecking=accept-new"
-          rsync -rlz --checksum --delete-after --exclude=.well-known/ --stats \
-            -e "$SSH" docs/out/ "$SSH_USER@$SSH_HOST:$SITE_DIR/public_html/"
+          SSH="sshpass -e ssh -p $SSH_PORT -o StrictHostKeyChecking=accept-new -o ConnectTimeout=30"
+          # Hostinger sometimes refuses a login when another one is open;
+          # try three times, a minute apart.
+          for attempt in 1 2 3; do
+            if rsync -rlz --checksum --delete-after --exclude=.well-known/ --stats \
+              -e "$SSH" docs/out/ "$SSH_USER@$SSH_HOST:$SITE_DIR/public_html/"; then
+              break
+            fi
+            [ "$attempt" = 3 ] && exit 1
+            echo "Upload failed, retrying in 60 seconds"
+            sleep 60
+          done
           echo "$GITHUB_SHA" | $SSH "$SSH_USER@$SSH_HOST" "cat > $SITE_DIR/.deployed-sha"
 
       - name: Check the live site
