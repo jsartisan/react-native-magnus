@@ -1,3 +1,4 @@
+export const dynamic = 'force-static';
 import { getAllEntries } from '@/lib/content.mjs';
 import { SITE_URL } from '@/lib/site';
 
